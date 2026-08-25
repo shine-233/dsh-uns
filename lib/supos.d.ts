@@ -1,4 +1,4 @@
-import type { FieldDefInput, NodeCreateInput, NodeUpdateInput, SchemaTarget, SuposAdmin, SuposConfig, UnsAdapter, UnsNodeInfo, UnsPoint, UnsTreeNode, UnsWriteEntry } from './types.js';
+import type { BlobQueryCondition, FieldDefInput, NodeCreateInput, NodeUpdateInput, SchemaTarget, SuposAdmin, SuposConfig, UnsAdapter, UnsNodeInfo, UnsPoint, UnsTreeNode, UnsWriteEntry } from './types.js';
 export declare function unwrapArray(payload: unknown): unknown[];
 export declare function pickString(source: Record<string, unknown>, keys: string[]): string | undefined;
 export declare function pickNumber(source: Record<string, unknown>, keys: string[]): number | undefined;
@@ -77,4 +77,6 @@ export declare class SuposAdapter implements UnsAdapter, SuposAdmin {
     deleteLabel(id: string): Promise<unknown>;
     makeLabels(fileAlias: string, labelNames: string[]): Promise<unknown>;
     cancelLabels(alias: string, labelNames: string[]): Promise<unknown>;
+    queryBlob(fileAlias: string, eqConditions: BlobQueryCondition[]): Promise<unknown>;
+    eventSubscribe(topics: string[], durationMs: number, limit: number): Promise<unknown[]>;
 }

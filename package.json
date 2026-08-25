@@ -1,6 +1,6 @@
 {
   "name": "dsh-uns",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Unified Namespace tools for DeepSeek Harness: browse/read/write/watch industrial UNS data on supOS (Open supOS) and UMH Core",
   "type": "module",
   "main": "lib/index.js",

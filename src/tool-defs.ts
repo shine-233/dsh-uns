@@ -44,12 +44,14 @@ export type AdminAction =
   | 'delete_label'
   | 'make_labels'
   | 'cancel_labels'
+  | 'query_blob'
+  | 'event_subscribe'
 
 export function buildAdminTool(admin: SuposAdmin, defineTool: DefineToolFn): ToolDefinitionLike {
   return defineTool({
     name: 'uns_admin',
     description:
-      'supOS management plane (destructive; disabled unless enableManagement). Actions: get_schema(target), create_folder/create_file(name, parentAlias?, alias?, dataType?, fields?), update_node(target folder|file, alias, fields?/displayName?), remove_nodes(aliases[]), list_templates(key?)/describe_template(alias)/create_template/update_template/delete_template, list_labels/create_label(labelName)/update_label(id)/delete_label(id)/make_labels(fileAlias,labelNames[])/cancel_labels(alias,labelNames[]).',
+      'supOS management & advanced data plane (destructive parts disabled unless enableManagement). Actions: get_schema(target), create_folder/create_file(name, parentAlias?, alias?, dataType?, fields?), update_node(target folder|file, alias, fields?/displayName?), remove_nodes(aliases[]), list_templates(key?)/describe_template(alias)/create_template/update_template/delete_template, list_labels/create_label(labelName)/update_label(id)/delete_label(id)/make_labels(fileAlias,labelNames[])/cancel_labels(alias,labelNames[]), query_blob(fileAlias, eqConditions[{fieldName,value}]), event_subscribe(topics[], durationMs?, limit?) via the platform event WS.',
     parameters: {
       action: {
         type: 'string',
@@ -70,8 +72,11 @@ export function buildAdminTool(admin: SuposAdmin, defineTool: DefineToolFn): Too
       id: { type: 'string', description: 'Label id (update_label/delete_label).' },
       labelName: { type: 'string', description: 'Label name (create_label/update_label).' },
       labelNames: { type: 'array', description: 'Label names (make_labels/cancel_labels).' },
-      fileAlias: { type: 'string', description: 'File alias (make_labels).' },
-      limit: { type: 'number', description: 'Page size for list actions; defaults to 50.' },
+      fileAlias: { type: 'string', description: 'File alias (make_labels / query_blob).' },
+      eqConditions: { type: 'array', description: 'Blob equality filters [{fieldName, value}] (query_blob).' },
+      topics: { type: 'array', description: 'External event topics (event_subscribe).' },
+      durationMs: { type: 'number', description: 'Collection window ms (event_subscribe); defaults to 3000.' },
+      limit: { type: 'number', description: 'Page size for list actions / max messages; defaults to 50.' },
     },
     output: textOutput(),
     async execute(args) {
@@ -164,6 +169,22 @@ export function buildAdminTool(admin: SuposAdmin, defineTool: DefineToolFn): Too
           return JSON.stringify(await admin.makeLabels(requireString(args.fileAlias, 'fileAlias'), labelNames ?? []), null, 2)
         case 'cancel_labels':
           return JSON.stringify(await admin.cancelLabels(requireString(args.alias, 'alias'), labelNames ?? []), null, 2)
+        case 'query_blob':
+          return JSON.stringify(
+            await admin.queryBlob(requireString(args.fileAlias, 'fileAlias'), (args.eqConditions as Array<{ fieldName: string; value: string }>) ?? []),
+            null,
+            2,
+          )
+        case 'event_subscribe':
+          return JSON.stringify(
+            await admin.eventSubscribe(
+              (args.topics as string[]) ?? [],
+              typeof args.durationMs === 'number' ? args.durationMs : 3000,
+              limit,
+            ),
+            null,
+            2,
+          )
         default:
           throw new Error(`未知 uns_admin action：${String(action)}`)
       }

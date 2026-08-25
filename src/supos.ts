@@ -1,4 +1,5 @@
 import type {
+  BlobQueryCondition,
   FieldDefInput,
   NodeCreateInput,
   NodeUpdateInput,
@@ -495,5 +496,66 @@ export class SuposAdapter implements UnsAdapter, SuposAdmin {
   async cancelLabels(alias: string, labelNames: string[]): Promise<unknown> {
     const result = await this.call(`/open-api/uns/cancelLabel/${encodeURIComponent(alias)}`, 'PUT', labelNames)
     return result.payload
+  }
+
+  async queryBlob(fileAlias: string, eqConditions: BlobQueryCondition[]): Promise<unknown> {
+    const result = await this.call('/open-api/uns/file/blob', 'POST', {
+      fileAlias,
+      eqConditions,
+    })
+    return result.payload
+  }
+
+  async eventSubscribe(topics: string[], durationMs: number, limit: number): Promise<unknown[]> {
+    const wsUrl = `${this.config.apiUrl.replace(/^http/, 'ws').replace(/\/+$/, '')}/open-api/uns/event/ws?apikey=${encodeURIComponent(this.config.apiKey)}`
+    const socket = new WebSocket(wsUrl)
+    const messages: unknown[] = []
+    let settled = false
+    return new Promise<unknown[]>((resolve, reject) => {
+      const finish = () => {
+        if (settled) return
+        settled = true
+        try {
+          socket.close()
+        } catch {}
+        resolve(messages.slice(0, limit))
+      }
+      const timer = setTimeout(finish, Math.max(durationMs, 500))
+      socket.onopen = () => {
+        socket.send(
+          JSON.stringify({
+            head: { cmd: 5, version: '1' },
+            data: { source: { topic: topics } },
+          }),
+        )
+      }
+      socket.onmessage = (event) => {
+        const raw = typeof event.data === 'string' ? event.data : ''
+        if (raw.length === 0) return
+        try {
+          const frame = JSON.parse(raw) as Record<string, unknown>
+          const head = frame.head as { cmd?: number } | undefined
+          if (head && (head.cmd === 4 || head.cmd === 5 || head.cmd === 2)) return
+          messages.push(frame)
+        } catch {
+          messages.push(raw)
+        }
+        if (messages.length >= limit) {
+          clearTimeout(timer)
+          finish()
+        }
+      }
+      socket.onerror = () => {
+        clearTimeout(timer)
+        if (!settled) {
+          settled = true
+          reject(new Error(`supOS 事件 WS 连接失败：${wsUrl.replace(/apikey=[^&]+/, 'apikey=***')}`))
+        }
+      }
+      socket.onclose = () => {
+        clearTimeout(timer)
+        finish()
+      }
+    })
   }
 }

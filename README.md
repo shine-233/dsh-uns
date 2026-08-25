@@ -53,7 +53,11 @@ dsh-uns:
 
 协议依据（社区版源码）：`UnsTreeCondition.java`（browse）、`UpdateFileDTO.java`（写值为 `{alias, data:Map}`，非 path）、`HistoryValueRequest.java` + `UnsDataService.trans2Where/trans2Select`（历史为类 SQL 模型，时间过滤走 `where.and.time.{gte,lte}`，值为 ISO-8601 UTC，见 `WhereCondition.setTime(Instant)`）、`UnsWebsocketHandler` + `WebsocketService.handleCmdMsg`（WS 订阅 cmd=1/推送 cmd=3/ping-pong）、`CreateFileDto`/`CreateFolderDto`/`UpdateFileDto`/`BatchRemoveUnsDto`/`CreateTemplateVo`/`UpdateTemplateDto`/`CreateLabelDto`/`MakeLabelDto`（管理面）。
 
-`uns_admin` 动作一览：`get_schema` / `create_folder` / `create_file` / `update_node` / `remove_nodes` / `list_templates` / `describe_template` / `create_template` / `update_template` / `delete_template` / `list_labels` / `create_label` / `update_label` / `delete_label` / `make_labels` / `cancel_labels`。文件 dataType：1 时序、2 关系、3 实时计算、4 历史计算、5 聚合、6 时序引用；字段类型：int/long/float/string/boolean。
+`uns_admin` 动作一览：`get_schema` / `create_folder` / `create_file` / `update_node` / `remove_nodes` / `list_templates` / `describe_template` / `create_template` / `update_template` / `delete_template` / `list_labels` / `create_label` / `update_label` / `delete_label` / `make_labels` / `cancel_labels` / `query_blob`（BLOB 字段值读取，`FileBlobDataQueryDto{fileAlias,eqConditions}`）/ `event_subscribe`（外部事件主题有界订阅，事件 WS `/open-api/uns/event/ws` cmd=5；服务端未实现 cmd=6 发布）。文件 dataType：1 时序、2 关系、3 实时计算、4 历史计算、5 聚合、6 时序引用；字段类型：int/long/float/string/boolean。
+
+### open-api 全量对账结论（2026-08-25，逐 Controller 扫描）
+
+`/open-api/**` 共 40+ 端点已全部核对：UNS 数据面（树/详情/读写/历史/blob）+ 管理面（节点/模板/标签/schema）+ 两个 WS 订阅通道均已封装或明确排除。**明确不封装**（非工业数据面或风险项）：`/open-api/rest/sql`（任意 SQL 直通，R4）、`/open-api/user/*`、`/open-api/todo/*`、`/open-api/plugin/uploadPlugin`、`/open-api/systemConfig`、`/open-api/menu`、`/open-api/auth/v2/oauth2/token`（平台业务与治理面）。`/open-api/uns/file/batchUpdate` 与 `current/batchUpdate` 为同 DTO 重复路由，`GET batchQuery` 为 byPath POST 的等价变体，不重复封装。
 
 ## 已知边界
 

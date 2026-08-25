@@ -23,6 +23,8 @@ interface Recorded {
   deleteLabel: string[]
   makeLabels: Array<[string, string[]]>
   cancelLabels: Array<[string, string[]]>
+  queryBlob: Array<[string, Array<{ fieldName: string; value: string }>]>
+  eventSubscribe: Array<[string[], number, number]>
 }
 
 function memoryAdmin(): { admin: SuposAdmin; recorded: Recorded } {
@@ -43,6 +45,8 @@ function memoryAdmin(): { admin: SuposAdmin; recorded: Recorded } {
     deleteLabel: [],
     makeLabels: [],
     cancelLabels: [],
+    queryBlob: [],
+    eventSubscribe: [],
   }
   const admin: SuposAdmin = {
     async getSchema(target) {
@@ -108,6 +112,14 @@ function memoryAdmin(): { admin: SuposAdmin; recorded: Recorded } {
     async cancelLabels(alias, labelNames) {
       recorded.cancelLabels.push([alias, labelNames])
       return { ok: true }
+    },
+    async queryBlob(fileAlias, eqConditions) {
+      recorded.queryBlob.push([fileAlias, eqConditions])
+      return { datas: [] }
+    },
+    async eventSubscribe(topics, durationMs, limit) {
+      recorded.eventSubscribe.push([topics, durationMs, limit])
+      return [{ topic: topics[0], payload: 1 }]
     },
   }
   return { admin, recorded }
@@ -199,4 +211,23 @@ test('unknown action and missing params fail loudly', async () => {
   const { run } = setup()
   await assert.rejects(run({ action: 'nope' }), /未知 uns_admin action/)
   await assert.rejects(run({ action: 'create_label' }), /labelName 参数缺失/)
+})
+
+test('query_blob forwards fileAlias and equality conditions', async () => {
+  const { recorded, run } = setup()
+  const out = JSON.parse(await run({
+    action: 'query_blob',
+    fileAlias: 'SA8',
+    eqConditions: [{ fieldName: 'name', value: 'x' }],
+  })) as { datas: unknown[] }
+  assert.deepEqual(recorded.queryBlob, [['SA8', [{ fieldName: 'name', value: 'x' }]]])
+  assert.deepEqual(out.datas, [])
+  await assert.rejects(run({ action: 'query_blob' }), /fileAlias 参数缺失/)
+})
+
+test('event_subscribe forwards topics with window defaults', async () => {
+  const { recorded, run } = setup()
+  const out = JSON.parse(await run({ action: 'event_subscribe', topics: ['ext.a', 'ext.b'] })) as unknown[]
+  assert.deepEqual(recorded.eventSubscribe, [[['ext.a', 'ext.b'], 3000, 50]])
+  assert.equal(out.length, 1)
 })

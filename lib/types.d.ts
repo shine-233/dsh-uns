@@ -86,6 +86,10 @@ export interface NodeUpdateInput {
     fields?: FieldDefInput[];
 }
 export type SchemaTarget = 'folder' | 'file' | 'template' | 'label';
+export interface BlobQueryCondition {
+    fieldName: string;
+    value: string;
+}
 export interface SuposAdmin {
     getSchema(target: SchemaTarget): Promise<unknown>;
     createFolder(input: NodeCreateInput): Promise<unknown>;
@@ -112,6 +116,8 @@ export interface SuposAdmin {
     deleteLabel(id: string): Promise<unknown>;
     makeLabels(fileAlias: string, labelNames: string[]): Promise<unknown>;
     cancelLabels(alias: string, labelNames: string[]): Promise<unknown>;
+    queryBlob(fileAlias: string, eqConditions: BlobQueryCondition[]): Promise<unknown>;
+    eventSubscribe(topics: string[], durationMs: number, limit: number): Promise<unknown[]>;
 }
 export interface UnsBrowseOptions {
     prefix?: string;
