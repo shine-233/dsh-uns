@@ -2,8 +2,10 @@
 
 DeepSeek Harness 插件：让 dsh agent 通过一套统一工具读写工业 UNS（统一命名空间）数据。支持双后端：
 
-- **supOS / Open supOS**（REST `/open-api` + EMQX MQTT）
+- **supOS / Open supOS**（REST `/open-api` + WebSocket 订阅）
 - **UMH Core**（Redpanda Kafka 直连 + Schema Registry，支持 SASL/TLS）
+
+> v0.3 依据 supOS 社区版源码完成逐 DTO 对账（`UnsTreeCondition` / `UpdateFileDTO` / `HistoryValueRequest` / `UnsWebsocketHandler`），修正了 v0.2 及以前 write/history 两处协议错误，watch 从 MQTT 改为平台自带 WS 订阅（不再依赖 EMQX 地址配置）。
 
 ## 安装
 
@@ -19,9 +21,8 @@ dsh plugin --profile web add github:shine-233/dsh-uns
 dsh-uns:
   provider: supos          # 或 umh
   supos:
-    apiUrl: http://your-supos-host   # 能访问 /open-api 的入口
+    apiUrl: http://your-supos-host   # 能访问 /open-api 的入口（WS 订阅同址，apikey 走查询参数）
     apiKey: your-kong-key-auth-key
-    mqttUrl: mqtt://your-emqx:1883   # uns_watch 需要
     timeoutMs: 15000
     writeField: value                # 写值时默认字段名
   umh:
@@ -42,19 +43,22 @@ dsh-uns:
 | 工具 | 说明 | supOS 实现 | UMH 实现 |
 |---|---|---|---|
 | `uns_browse` | 三种模式：`search` 关键字检索 / `children` 列某节点直接子级 / `tree` 整棵层级树 | `POST condition/tree`（`keyword`/`parentId=0` 根节点/递归下钻） | 从 `umh.v1.*` topic 按段重建 ISA-95 位置链 + 契约 + 位号树 |
-| `uns_read` | 批量读实时值 | `POST /open-api/uns/file/current/batchQuery/byPath` | 读每主题最后一条（seek 到 end-1） |
-| `uns_write` | 写值：单点或批量（`writes` 数组） | `batchUpdate`（单次上限 100，超出显式拒绝） | 按 topic 分组批量 produce `{timestamp_ms,value}` |
-| `uns_history` | 历史查询 | `POST /open-api/uns/file/history/batch/query` | 未实现（需外接 TimescaleDB，报提示） |
-| `uns_watch` | 有界时间窗订阅实时流 | MQTT 订阅 `path/#` | Kafka consumer 限时消费 |
+| `uns_read` | 批量读实时值 | `POST batchQuery/byPath`（路径数组） | 全分区 seek 到 end-1 读最新（多分区安全） |
+| `uns_write` | 写值：单点或批量（`writes` 数组） | 自动 path→alias 解析（带缓存）后发 `UpdateFileDTO{alias,data}`（单次上限 100） | 按 topic 分组批量 produce `{timestamp_ms,value}` |
+| `uns_history` | 历史查询 | `HistoryValueRequest{select:[alias], where:{and:{time:{gte,lte ISO}}}, limit, order, fill?, groupBy?}` | 未实现（需外接 TimescaleDB，报提示） |
+| `uns_watch` | 有界时间窗订阅实时流 | **WebSocket** `/open-api/uns/ws`：cmd=1 按别名订阅 + ping/pong 心跳 + cmd=3 值推送 | Kafka consumer 限时消费 |
 | `uns_describe` | 位号字段/契约详情 | `GET /open-api/uns/file/byPath` | Schema Registry subject |
 
-supOS browse 请求体已按社区版源码核对为 `{searchType, keyword, parentId, pageNo, pageSize}`（`UnsTreeCondition.java`），v0.1 的 `key` 字段为错误推导，已在 v0.2 修正。
+协议依据（社区版源码）：`UnsTreeCondition.java`（browse）、`UpdateFileDTO.java`（写值为 `{alias, data:Map}`，非 path）、`HistoryValueRequest.java` + `UnsDataService.trans2Where/trans2Select`（历史为类 SQL 模型，时间过滤走 `where.and.time.{gte,lte}`，值为 ISO-8601 UTC，见 `WhereCondition.setTime(Instant)`）、`UnsWebsocketHandler` + `WebsocketService.handleCmdMsg`（WS 订阅 cmd=1/推送 cmd=3/ping-pong）。
 
 ## 已知边界
 
 - `children` 模式的 supOS 父节点需要数字节点 `id`（来自 browse/tree 返回的 `id` 字段），路径别名不能当父级查询。
+- supOS 写值与历史查询都按**别名**（SA 开头的稳定 ID）寻址，插件自动做 path→alias 解析并缓存；新建位号后需失效缓存（重启 profile）。
+- WS 订阅的鉴权走 Kong key-auth 查询参数（`?apikey=`），若部署关掉了 `key_in_query` 需自行调整。
 - UMH 的 Kafka advertised 地址是 `127.0.0.1:9092`，插件需与 umh-core 同主机运行。
 - UMH `_xxx_v1` 契约受 Schema Registry 校验，写入不合规 payload 会被下游拒绝；写 `_raw` 无约束。
+- 尚未封装的平台能力（按需再开）：节点/模板/标签 CRUD、`/open-api/rest/sql` 直通（风险项 R4，明确不做）。
 
 ## 开发
 

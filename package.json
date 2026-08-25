@@ -1,6 +1,6 @@
 {
   "name": "dsh-uns",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Unified Namespace tools for DeepSeek Harness: browse/read/write/watch industrial UNS data on supOS (Open supOS) and UMH Core",
   "type": "module",
   "main": "lib/index.js",
@@ -32,8 +32,7 @@
     "node": ">=22.19"
   },
   "dependencies": {
-    "kafkajs": "^2.2.4",
-    "mqtt": "^5.10.1"
+    "kafkajs": "^2.2.4"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",

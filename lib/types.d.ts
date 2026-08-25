@@ -31,7 +31,6 @@ export interface UnsWriteEntry {
 export interface SuposConfig {
     apiUrl: string;
     apiKey: string;
-    mqttUrl?: string;
     timeoutMs: number;
     writeField: string;
 }

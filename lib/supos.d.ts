@@ -2,10 +2,42 @@ import type { SuposConfig, UnsAdapter, UnsNodeInfo, UnsPoint, UnsTreeNode, UnsWr
 export declare function unwrapArray(payload: unknown): unknown[];
 export declare function pickString(source: Record<string, unknown>, keys: string[]): string | undefined;
 export declare function pickNumber(source: Record<string, unknown>, keys: string[]): number | undefined;
+export declare function toIso(ms: number): string;
+export interface SuposWriteFrame {
+    alias: string;
+    data: Record<string, unknown>;
+}
+export declare function buildWriteFrames(entries: UnsWriteEntry[], resolved: Map<string, string>, defaultField: string): SuposWriteFrame[];
+export interface SuposHistoryRequest {
+    select: string[];
+    where?: {
+        and: Record<string, Record<string, string>>;
+    };
+    limit: number;
+    offset: number;
+    order: 'asc' | 'desc';
+    fill?: {
+        strategy: string;
+    };
+    groupBy?: {
+        time: string;
+    };
+}
+export declare function buildHistoryRequest(options: {
+    alias: string;
+    field?: string;
+    startMs?: number;
+    endMs?: number;
+    limit: number;
+    order?: 'asc' | 'desc';
+    fill?: string;
+    groupBy?: string;
+}): SuposHistoryRequest;
 export declare function toNode(record: Record<string, unknown>): UnsNodeInfo;
 export declare function toPoint(record: Record<string, unknown>): UnsPoint;
 export declare class SuposAdapter implements UnsAdapter {
     private readonly config;
+    private aliasCache;
     constructor(config: SuposConfig);
     private url;
     private call;
@@ -15,6 +47,7 @@ export declare class SuposAdapter implements UnsAdapter {
     describe(path: string): Promise<UnsNodeInfo>;
     read(paths: string[]): Promise<UnsPoint[]>;
     write(path: string, value: unknown, timestampMs: number | undefined, field: string | undefined): Promise<void>;
+    resolveAlias(path: string): Promise<string>;
     writeMany(entries: UnsWriteEntry[]): Promise<number>;
     history(path: string, startMs: number | undefined, endMs: number | undefined, limit: number): Promise<UnsPoint[]>;
     watch(topics: string[], durationMs: number, limit: number): Promise<UnsPoint[]>;

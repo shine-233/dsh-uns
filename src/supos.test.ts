@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SuposAdapter, pickString, toNode, toPoint, unwrapArray } from './supos.js'
+import {
+  SuposAdapter,
+  buildHistoryRequest,
+  buildWriteFrames,
+  pickString,
+  toNode,
+  toPoint,
+  unwrapArray,
+} from './supos.js'
 import type { RecordedCall } from './test-helpers.js'
 import { mockFetchSequence } from './test-helpers.js'
 
@@ -128,8 +136,12 @@ test('browseTree walks folders breadth of evidence with caps', async () => {
   }
 })
 
-test('writeMany posts entry array with field override and timestamp', async () => {
-  const { calls, restore } = await mockFetchSequence([{}])
+test('writeMany resolves path to alias then posts UpdateFileDTO frames', async () => {
+  const { calls, restore } = await mockFetchSequence([
+    { data: { path: '/a', alias: 'SA00001', pathType: 2 } },
+    { data: { path: '/b', alias: 'SA00002', pathType: 2 } },
+    {},
+  ])
   try {
     const adapter = new SuposAdapter(config)
     const count = await adapter.writeMany([
@@ -137,10 +149,30 @@ test('writeMany posts entry array with field override and timestamp', async () =
       { path: '/b', value: 'x', field: 'setpoint' },
     ])
     assert.equal(count, 2)
-    assert.deepEqual(calls[0]?.body, [
-      { path: '/a', value: 7, timeStamp: 999 },
-      { path: '/b', setpoint: 'x' },
+    assert.match(calls[0]!.url, /byPath\?path=%2Fa$/)
+    assert.deepEqual(calls[2]!.body, [
+      { alias: 'SA00001', data: { value: 7, timeStamp: 999 } },
+      { alias: 'SA00002', data: { setpoint: 'x' } },
     ])
+  } finally {
+    restore()
+  }
+})
+
+test('writeMany reuses alias cache across calls', async () => {
+  const { calls, restore } = await mockFetchSequence([
+    { data: { path: '/a', alias: 'SA00001', pathType: 2 } },
+    {},
+    {},
+  ])
+  try {
+    const adapter = new SuposAdapter(config)
+    await adapter.write('/a', 1, undefined, undefined)
+    await adapter.write('/a', 2, undefined, undefined)
+    const updateCalls = calls.filter((call) => String(call.url).includes('batchUpdate'))
+    assert.equal(updateCalls.length, 2)
+    const describeCalls = calls.filter((call) => String(call.url).includes('byPath'))
+    assert.equal(describeCalls.length, 1)
   } finally {
     restore()
   }
@@ -153,6 +185,28 @@ test('writeMany refuses batches over 100 entries without calling API', async () 
     const entries = Array.from({ length: 101 }, (_, i) => ({ path: `/p${i}`, value: i }))
     await assert.rejects(adapter.writeMany(entries), /at most 100/)
     assert.equal(calls.length, 0)
+  } finally {
+    restore()
+  }
+})
+
+test('history posts select/where protocol with ISO range', async () => {
+  const { calls, restore } = await mockFetchSequence([
+    { data: { path: '/a', alias: 'SA00009', pathType: 2 } },
+    { data: { results: [{ SA00009: { value: 1, createTime: '2026-08-25T00:00:00Z' } }] } },
+  ])
+  try {
+    const adapter = new SuposAdapter(config)
+    const points = await adapter.history('/a', 1000, 2000, 50)
+    assert.equal(calls[1]!.url, 'http://supos.test/open-api/uns/file/history/batch/query')
+    const body = calls[1]!.body as Record<string, unknown>
+    assert.deepEqual(body.select, ['SA00009'])
+    assert.deepEqual(body.where, { and: { time: { gte: '1970-01-01T00:00:01.000Z', lte: '1970-01-01T00:00:02.000Z' } } })
+    assert.equal(body.limit, 50)
+    assert.equal(body.order, 'asc')
+    assert.equal(points[0]?.value, 1)
+    assert.equal(points[0]?.path, '/a')
+    assert.equal(points[0]?.timestampMs, Date.parse('2026-08-25T00:00:00Z'))
   } finally {
     restore()
   }
@@ -172,16 +226,28 @@ test('read posts paths array to batchQuery/byPath', async () => {
   }
 })
 
-test('history includes range fields when provided', async () => {
-  const { calls, restore } = await mockFetchSequence([[]])
-  try {
-    const adapter = new SuposAdapter(config)
-    await adapter.history('/a', 100, 200, 50)
-    assert.equal(calls[0]?.url, 'http://supos.test/open-api/uns/file/history/batch/query')
-    assert.deepEqual(calls[0]?.body, { paths: ['/a'], limit: 50, startTime: 100, endTime: 200 })
-  } finally {
-    restore()
-  }
+test('buildHistoryRequest supports field, fill, groupBy and desc order', () => {
+  const request = buildHistoryRequest({
+    alias: 'SA00001',
+    field: 'temp',
+    limit: 20000,
+    order: 'desc',
+    fill: 'previous',
+    groupBy: '5s,1s',
+  })
+  assert.deepEqual(request.select, ['SA00001.temp'])
+  assert.equal(request.limit, 10000)
+  assert.equal(request.order, 'desc')
+  assert.deepEqual(request.fill, { strategy: 'previous' })
+  assert.deepEqual(request.groupBy, { time: '5s,1s' })
+  assert.equal(request.where, undefined)
+})
+
+test('buildWriteFrames rejects unresolved paths explicitly', () => {
+  assert.throws(
+    () => buildWriteFrames([{ path: '/missing', value: 1 }], new Map(), 'value'),
+    /无法解析位号别名/,
+  )
 })
 
 test('describe uses byPath first and falls back when record is empty', async () => {

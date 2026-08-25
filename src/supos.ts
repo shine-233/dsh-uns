@@ -20,7 +20,7 @@ export function unwrapArray(payload: unknown): unknown[] {
   if (Array.isArray(payload)) return payload
   if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>
-    for (const key of ['data', 'result', 'rows', 'list', 'records']) {
+    for (const key of ['data', 'result', 'rows', 'list', 'records', 'results']) {
       const candidate = obj[key]
       if (Array.isArray(candidate)) return candidate
     }
@@ -46,6 +46,67 @@ export function pickNumber(source: Record<string, unknown>, keys: string[]): num
   return undefined
 }
 
+export function toIso(ms: number): string {
+  return new Date(ms).toISOString()
+}
+
+export interface SuposWriteFrame {
+  alias: string
+  data: Record<string, unknown>
+}
+
+export function buildWriteFrames(
+  entries: UnsWriteEntry[],
+  resolved: Map<string, string>,
+  defaultField: string,
+): SuposWriteFrame[] {
+  return entries.map((entry) => {
+    const alias = resolved.get(entry.path)
+    if (!alias) throw new Error(`无法解析位号别名：${entry.path}（需先经 uns_describe/byPath 获取）`)
+    const data: Record<string, unknown> = {}
+    data[entry.field ?? defaultField] = entry.value
+    if (entry.timestampMs !== undefined) data.timeStamp = entry.timestampMs
+    return { alias, data }
+  })
+}
+
+export interface SuposHistoryRequest {
+  select: string[]
+  where?: { and: Record<string, Record<string, string>> }
+  limit: number
+  offset: number
+  order: 'asc' | 'desc'
+  fill?: { strategy: string }
+  groupBy?: { time: string }
+}
+
+export function buildHistoryRequest(options: {
+  alias: string
+  field?: string
+  startMs?: number
+  endMs?: number
+  limit: number
+  order?: 'asc' | 'desc'
+  fill?: string
+  groupBy?: string
+}): SuposHistoryRequest {
+  const request: SuposHistoryRequest = {
+    select: [options.field ? `${options.alias}.${options.field}` : options.alias],
+    limit: Math.min(options.limit, 10000),
+    offset: 0,
+    order: options.order ?? 'asc',
+  }
+  const range: Record<string, string> = {}
+  if (options.startMs !== undefined) range.gte = toIso(options.startMs)
+  if (options.endMs !== undefined) range.lte = toIso(options.endMs)
+  if (Object.keys(range).length > 0) {
+    request.where = { and: { time: range } }
+  }
+  if (options.fill) request.fill = { strategy: options.fill }
+  if (options.groupBy) request.groupBy = { time: options.groupBy }
+  return request
+}
+
 export function toNode(record: Record<string, unknown>): UnsNodeInfo {
   const path = pickString(record, ['path', 'fullPath', 'namePath']) ?? ''
   const alias = pickString(record, ['alias', 'pathName', 'id'])
@@ -66,8 +127,13 @@ export function toNode(record: Record<string, unknown>): UnsNodeInfo {
 
 export function toPoint(record: Record<string, unknown>): UnsPoint {
   const path = pickString(record, ['path', 'topic', 'alias']) ?? ''
-  const timeRaw = record.timeStamp ?? record.timestamp ?? record.time
-  const timestampMs = typeof timeRaw === 'number' ? timeRaw : Number(timeRaw) || undefined
+  const timeRaw = record.timeStamp ?? record.timestamp ?? record.time ?? record.createTime
+  const timestampMs =
+    typeof timeRaw === 'number'
+      ? timeRaw
+      : typeof timeRaw === 'string'
+        ? Number(timeRaw) || Date.parse(timeRaw) || undefined
+        : undefined
   return {
     path,
     value: record.value ?? record.currentValue ?? record,
@@ -78,6 +144,8 @@ export function toPoint(record: Record<string, unknown>): UnsPoint {
 }
 
 export class SuposAdapter implements UnsAdapter {
+  private aliasCache = new Map<string, string>()
+
   constructor(private readonly config: SuposConfig) {}
 
   private url(path: string): string {
@@ -182,62 +250,118 @@ export class SuposAdapter implements UnsAdapter {
     await this.writeMany([{ path, value, timestampMs, field }])
   }
 
+  async resolveAlias(path: string): Promise<string> {
+    const cached = this.aliasCache.get(path)
+    if (cached) return cached
+    const node = await this.describe(path)
+    const alias = node.alias
+    if (!alias) throw new Error(`supOS 未返回位号别名：${path}`)
+    this.aliasCache.set(path, alias)
+    return alias
+  }
+
   async writeMany(entries: UnsWriteEntry[]): Promise<number> {
     if (entries.length > MAX_BATCH) {
       throw new Error(`supOS batchUpdate accepts at most ${MAX_BATCH} entries per call, got ${entries.length}`)
     }
-    const payload = entries.map((entry) => {
-      const fieldName = entry.field ?? this.config.writeField
-      const item: Record<string, unknown> = { path: entry.path }
-      item[fieldName] = entry.value
-      if (entry.timestampMs !== undefined) item.timeStamp = entry.timestampMs
-      return item
-    })
+    const resolved = new Map<string, string>()
+    for (const entry of entries) {
+      if (resolved.has(entry.path)) continue
+      resolved.set(entry.path, await this.resolveAlias(entry.path))
+    }
+    const payload = buildWriteFrames(entries, resolved, this.config.writeField)
     await this.call('/open-api/uns/file/current/batchUpdate', 'POST', payload)
     return entries.length
   }
 
   async history(path: string, startMs: number | undefined, endMs: number | undefined, limit: number): Promise<UnsPoint[]> {
-    const body: Record<string, unknown> = { paths: [path], limit }
-    if (startMs !== undefined) body.startTime = startMs
-    if (endMs !== undefined) body.endTime = endMs
-    const result = await this.call('/open-api/uns/file/history/batch/query', 'POST', body)
+    const alias = await this.resolveAlias(path)
+    const request = buildHistoryRequest({ alias, startMs, endMs, limit, order: 'asc' })
+    const result = await this.call('/open-api/uns/file/history/batch/query', 'POST', request)
     const rows = unwrapArray(result.payload)
-    return rows.map((row) => toPoint(row as Record<string, unknown>))
+    return rows.map((row) => {
+      const record = row as Record<string, unknown>
+      let normalized = record
+      if (record.value === undefined && record.currentValue === undefined) {
+        const nestedKey = Object.keys(record).find(
+          (key) => record[key] !== null && typeof record[key] === 'object' && !Array.isArray(record[key]),
+        )
+        if (nestedKey) {
+          normalized = { alias: nestedKey, ...(record[nestedKey] as Record<string, unknown>) }
+        }
+      }
+      const point = toPoint(normalized)
+      return { ...point, path }
+    })
   }
 
   async watch(topics: string[], durationMs: number, limit: number): Promise<UnsPoint[]> {
-    const mqttUrl = this.config.mqttUrl
-    if (!mqttUrl) throw new Error('supOS watch requires config.supos.mqttUrl (EMQX broker address)')
-    const mqttModule = (await import('mqtt')) as unknown as { connectAsync?: typeof import('mqtt').connectAsync; default?: { connectAsync: typeof import('mqtt').connectAsync } }
-    const connectAsync = mqttModule.connectAsync ?? mqttModule.default?.connectAsync
-    if (!connectAsync) throw new Error('mqtt package failed to load')
-    const filters = topics.map((topic) => topic.replace(/^\/+/, ''))
-    const client = await connectAsync(mqttUrl, { connectTimeout: this.config.timeoutMs })
+    const aliases = await Promise.all(topics.map((topic) => this.resolveAlias(topic)))
+    const aliasToPath = new Map<string, string>()
+    topics.forEach((topic, index) => aliasToPath.set(aliases[index]!, topic))
+    const wsUrl = `${this.config.apiUrl.replace(/^http/, 'ws').replace(/\/+$/, '')}/open-api/uns/ws?apikey=${encodeURIComponent(this.config.apiKey)}`
+    const socket = new WebSocket(wsUrl)
     const points: UnsPoint[] = []
-    try {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, durationMs)
-        client.on('message', (topic, payload) => {
-          let parsed: unknown = payload.toString()
-          try {
-            parsed = JSON.parse(parsed as string)
-          } catch {}
-          points.push({ path: topic, value: parsed, raw: parsed })
+    let settled = false
+    return new Promise<UnsPoint[]>((resolve, reject) => {
+      const finish = () => {
+        if (settled) return
+        settled = true
+        try {
+          socket.close()
+        } catch {}
+        resolve(points.slice(0, limit))
+      }
+      const timer = setTimeout(finish, Math.max(durationMs, 500))
+      const heartbeat = setInterval(() => {
+        try {
+          socket.send('ping')
+        } catch {}
+      }, 5000)
+      socket.onopen = () => {
+        socket.send(
+          JSON.stringify({
+            head: { cmd: 1, version: '1' },
+            data: { sub_real_value: Object.fromEntries(aliases.map((alias) => [alias, {}])) },
+          }),
+        )
+      }
+      socket.onmessage = (event) => {
+        const raw = typeof event.data === 'string' ? event.data : ''
+        if (raw === 'pong' || raw.length === 0) return
+        let frame: { head?: { cmd?: number }; data?: unknown }
+        try {
+          frame = JSON.parse(raw)
+        } catch {
+          return
+        }
+        if (frame.head?.cmd !== 3 || !Array.isArray(frame.data)) return
+        for (const item of frame.data as Record<string, unknown>[]) {
+          const alias = typeof item.alias === 'string' ? item.alias : undefined
+          const path = (alias && aliasToPath.get(alias)) || aliasToPath.get(String(item.id ?? '')) || alias || 'unknown'
+          const point = toPoint(item)
+          points.push({ ...point, path })
           if (points.length >= limit) {
             clearTimeout(timer)
-            resolve()
+            clearInterval(heartbeat)
+            finish()
+            return
           }
-        })
-        for (const filter of filters) {
-          const full = `${filter}/#`
-          client.subscribe(full, () => {})
-          client.subscribe(filter, () => {})
         }
-      })
-    } finally {
-      await client.endAsync(true)
-    }
-    return points.slice(0, limit)
+      }
+      socket.onerror = () => {
+        clearTimeout(timer)
+        clearInterval(heartbeat)
+        if (!settled) {
+          settled = true
+          reject(new Error(`supOS WebSocket 连接失败：${wsUrl.replace(/apikey=[^&]+/, 'apikey=***')}`))
+        }
+      }
+      socket.onclose = () => {
+        clearTimeout(timer)
+        clearInterval(heartbeat)
+        finish()
+      }
+    })
   }
 }
