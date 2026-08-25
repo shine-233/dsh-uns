@@ -1,0 +1,21 @@
+import type { SuposConfig, UnsAdapter, UnsNodeInfo, UnsPoint, UnsTreeNode, UnsWriteEntry } from './types.js';
+export declare function unwrapArray(payload: unknown): unknown[];
+export declare function pickString(source: Record<string, unknown>, keys: string[]): string | undefined;
+export declare function pickNumber(source: Record<string, unknown>, keys: string[]): number | undefined;
+export declare function toNode(record: Record<string, unknown>): UnsNodeInfo;
+export declare function toPoint(record: Record<string, unknown>): UnsPoint;
+export declare class SuposAdapter implements UnsAdapter {
+    private readonly config;
+    constructor(config: SuposConfig);
+    private url;
+    private call;
+    browse(prefix: string | undefined, limit: number): Promise<UnsNodeInfo[]>;
+    browseChildren(parent: string | undefined, limit: number): Promise<UnsNodeInfo[]>;
+    browseTree(maxDepth: number, maxNodes: number): Promise<UnsTreeNode[]>;
+    describe(path: string): Promise<UnsNodeInfo>;
+    read(paths: string[]): Promise<UnsPoint[]>;
+    write(path: string, value: unknown, timestampMs: number | undefined, field: string | undefined): Promise<void>;
+    writeMany(entries: UnsWriteEntry[]): Promise<number>;
+    history(path: string, startMs: number | undefined, endMs: number | undefined, limit: number): Promise<UnsPoint[]>;
+    watch(topics: string[], durationMs: number, limit: number): Promise<UnsPoint[]>;
+}
