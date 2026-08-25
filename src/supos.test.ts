@@ -1,19 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SuposAdapter, pickString, toNode, toPoint, unwrapArray } from './supos.js'
-import type { SuposConfig } from './types.js'
+import type { RecordedCall } from './test-helpers.js'
+import { mockFetchSequence } from './test-helpers.js'
 
-const config: SuposConfig = {
+const config = {
   apiUrl: 'http://supos.test',
   apiKey: 'test-key',
   timeoutMs: 1000,
   writeField: 'value',
-}
-
-interface RecordedCall {
-  url: string
-  method: string
-  body: unknown
 }
 
 test('unwrapArray passes arrays through', () => {
@@ -43,13 +38,15 @@ test('pickString respects key priority and skips empties', () => {
   assert.equal(pickString({ a: 5 }, ['a']), undefined)
 })
 
-test('toNode maps pathType to kind and extracts fields', () => {
+test('toNode maps pathType to kind and extracts fields and id', () => {
   const node = toNode({
+    id: 17,
     path: '/Enterprise/Site',
     alias: 'site-alias',
     pathType: 2,
     fields: [{ name: 'temp', type: 'double', unit: 'C' }, { name: 'bad' }],
   })
+  assert.equal(node.id, '17')
   assert.equal(node.path, '/Enterprise/Site')
   assert.equal(node.alias, 'site-alias')
   assert.equal(node.kind, 'file')
@@ -79,102 +76,127 @@ test('toPoint maps timestamp aliases and value fallbacks', () => {
   assert.equal(fallback.timestampMs, undefined)
 })
 
-test('browse request shape and mapping', async () => {
-  const calls: RecordedCall[] = []
-  const original = globalThis.fetch
-  globalThis.fetch = (async (url: RequestInfo | URL, req?: RequestInit) => {
-    calls.push({ url: String(url), method: req?.method ?? 'GET', body: JSON.parse(String(req?.body)) })
-    return {
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ data: [{ path: '/a', pathType: 0 }] }),
-    } as unknown as Response
-  }) as typeof fetch
+test('browse sends corrected condition payload (keyword, searchType, paging)', async () => {
+  const { calls, restore } = await mockFetchSequence([{ rows: [{ path: '/a', pathType: 0 }] }])
   try {
     const adapter = new SuposAdapter(config)
     const nodes = await adapter.browse('/a', 10)
-    assert.equal(calls[0].url, 'http://supos.test/open-api/uns/condition/tree')
-    assert.equal(calls[0].method, 'POST')
-    assert.deepEqual(calls[0].body, { pageSize: 10, key: '/a' })
+    assert.equal(calls[0]?.url, 'http://supos.test/open-api/uns/condition/tree')
+    assert.deepEqual(calls[0]?.body, { searchType: 1, pageNo: 1, pageSize: 10, keyword: '/a' })
     assert.equal(nodes[0]?.path, '/a')
     assert.equal(nodes[0]?.kind, 'folder')
   } finally {
-    globalThis.fetch = original
+    restore()
+  }
+})
+
+test('browseChildren queries roots by default and numeric parent when given', async () => {
+  const { calls, restore } = await mockFetchSequence([
+    { data: [{ id: 5, path: '/SiteA', pathType: 0 }] },
+    { data: [{ id: 9, path: '/SiteA/Line1', pathType: 2 }] },
+  ])
+  try {
+    const adapter = new SuposAdapter(config)
+    const roots = await adapter.browseChildren(undefined, 50)
+    assert.equal(calls[0]?.body && (calls[0].body as Record<string, unknown>).parentId, 0)
+    assert.equal(roots[0]?.id, '5')
+
+    const children = await adapter.browseChildren('5', 50)
+    assert.equal(calls[1]?.body && (calls[1].body as Record<string, unknown>).parentId, 5)
+    assert.equal(children[0]?.path, '/SiteA/Line1')
+  } finally {
+    restore()
+  }
+})
+
+test('browseTree walks folders breadth of evidence with caps', async () => {
+  const { calls, restore } = await mockFetchSequence([
+    { data: [{ id: 1, path: '/Plant', pathType: 0 }, { id: 2, path: '/Other', pathType: 0 }] },
+    { data: [{ id: 11, path: '/Plant/Line', pathType: 2 }] },
+    { data: [] },
+  ])
+  try {
+    const adapter = new SuposAdapter(config)
+    const tree = await adapter.browseTree(3, 500)
+    assert.equal(tree.length, 2)
+    const plant = tree.find((node) => node.path === '/Plant')
+    assert.equal(plant?.children?.length, 1)
+    assert.equal(plant?.children?.[0]?.path, '/Plant/Line')
+    assert.ok((calls.length as number) >= 3)
+  } finally {
+    restore()
+  }
+})
+
+test('writeMany posts entry array with field override and timestamp', async () => {
+  const { calls, restore } = await mockFetchSequence([{}])
+  try {
+    const adapter = new SuposAdapter(config)
+    const count = await adapter.writeMany([
+      { path: '/a', value: 7, timestampMs: 999 },
+      { path: '/b', value: 'x', field: 'setpoint' },
+    ])
+    assert.equal(count, 2)
+    assert.deepEqual(calls[0]?.body, [
+      { path: '/a', value: 7, timeStamp: 999 },
+      { path: '/b', setpoint: 'x' },
+    ])
+  } finally {
+    restore()
+  }
+})
+
+test('writeMany refuses batches over 100 entries without calling API', async () => {
+  const { calls, restore } = await mockFetchSequence([])
+  try {
+    const adapter = new SuposAdapter(config)
+    const entries = Array.from({ length: 101 }, (_, i) => ({ path: `/p${i}`, value: i }))
+    await assert.rejects(adapter.writeMany(entries), /at most 100/)
+    assert.equal(calls.length, 0)
+  } finally {
+    restore()
   }
 })
 
 test('read posts paths array to batchQuery/byPath', async () => {
-  const calls: RecordedCall[] = []
-  const original = globalThis.fetch
-  globalThis.fetch = (async (url: RequestInfo | URL, req?: RequestInit) => {
-    calls.push({ url: String(url), method: req?.method ?? 'GET', body: JSON.parse(String(req?.body)) })
-    return {
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify([{ path: '/a', value: 1, timeStamp: 123 }]),
-    } as unknown as Response
-  }) as typeof fetch
+  const { calls, restore } = await mockFetchSequence([[{ path: '/a', value: 1, timeStamp: 123 }]])
   try {
     const adapter = new SuposAdapter(config)
     const points = await adapter.read(['/a', '/b'])
-    assert.equal(calls[0].url, 'http://supos.test/open-api/uns/file/current/batchQuery/byPath')
-    assert.deepEqual(calls[0].body, ['/a', '/b'])
+    assert.equal(calls[0]?.url, 'http://supos.test/open-api/uns/file/current/batchQuery/byPath')
+    assert.deepEqual(calls[0]?.body, ['/a', '/b'])
     assert.equal(points[0]?.value, 1)
     assert.equal(points[0]?.timestampMs, 123)
   } finally {
-    globalThis.fetch = original
+    restore()
   }
 })
 
 test('history includes range fields when provided', async () => {
-  const calls: RecordedCall[] = []
-  const original = globalThis.fetch
-  globalThis.fetch = (async (url: RequestInfo | URL, req?: RequestInit) => {
-    calls.push({ url: String(url), method: req?.method ?? 'GET', body: JSON.parse(String(req?.body)) })
-    return { ok: true, status: 200, text: async () => JSON.stringify([]) } as unknown as Response
-  }) as typeof fetch
+  const { calls, restore } = await mockFetchSequence([[]])
   try {
     const adapter = new SuposAdapter(config)
     await adapter.history('/a', 100, 200, 50)
-    assert.equal(calls[0].url, 'http://supos.test/open-api/uns/file/history/batch/query')
-    assert.deepEqual(calls[0].body, { paths: ['/a'], limit: 50, startTime: 100, endTime: 200 })
+    assert.equal(calls[0]?.url, 'http://supos.test/open-api/uns/file/history/batch/query')
+    assert.deepEqual(calls[0]?.body, { paths: ['/a'], limit: 50, startTime: 100, endTime: 200 })
   } finally {
-    globalThis.fetch = original
-  }
-})
-
-test('write builds entry with configured field and optional timestamp', async () => {
-  const calls: RecordedCall[] = []
-  const original = globalThis.fetch
-  globalThis.fetch = (async (url: RequestInfo | URL, req?: RequestInit) => {
-    calls.push({ url: String(url), method: req?.method ?? 'GET', body: JSON.parse(String(req?.body)) })
-    return { ok: true, status: 200, text: async () => '' } as unknown as Response
-  }) as typeof fetch
-  try {
-    const adapter = new SuposAdapter(config)
-    await adapter.write('/a', 7, 999, undefined)
-    assert.equal(calls[0].url, 'http://supos.test/open-api/uns/file/current/batchUpdate')
-    assert.deepEqual(calls[0].body, [{ path: '/a', value: 7, timeStamp: 999 }])
-  } finally {
-    globalThis.fetch = original
+    restore()
   }
 })
 
 test('describe uses byPath first and falls back when record is empty', async () => {
-  const calls: RecordedCall[] = []
-  const original = globalThis.fetch
   let respondEmpty = true
-  globalThis.fetch = (async (url: RequestInfo | URL) => {
-    calls.push({ url: String(url), method: 'GET', body: undefined })
-    const payload = respondEmpty ? {} : { data: { path: '/a', pathType: 2 } }
-    return { ok: true, status: 200, text: async () => JSON.stringify(payload) } as unknown as Response
-  }) as typeof fetch
+  const { calls, restore } = await mockFetchSequence([], () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(respondEmpty ? {} : { data: { path: '/a', pathType: 2 } }),
+  }))
   try {
     const adapter = new SuposAdapter(config)
     await adapter.describe('/a')
     assert.equal(calls.length, 2)
-    assert.match(calls[0].url, /\/open-api\/uns\/file\/byPath\?path=%2Fa$/)
-    assert.match(calls[1].url, /\/open-api\/uns\/file\/%2Fa$/)
+    assert.match(calls[0]!.url, /\/open-api\/uns\/file\/byPath\?path=%2Fa$/)
+    assert.match(calls[1]!.url, /\/open-api\/uns\/file\/%2Fa$/)
 
     respondEmpty = false
     calls.length = 0
@@ -183,18 +205,20 @@ test('describe uses byPath first and falls back when record is empty', async () 
     assert.equal(node.path, '/a')
     assert.equal(node.kind, 'file')
   } finally {
-    globalThis.fetch = original
+    restore()
   }
 })
 
 test('non-ok responses throw with status and body snippet', async () => {
-  const original = globalThis.fetch
-  globalThis.fetch = (async () =>
-    ({ ok: false, status: 500, text: async () => 'boom' }) as unknown as Response) as typeof fetch
+  const { restore } = await mockFetchSequence([], () => ({
+    ok: false,
+    status: 500,
+    text: async () => 'boom',
+  }))
   try {
     const adapter = new SuposAdapter(config)
     await assert.rejects(adapter.read(['/a']), /HTTP 500: boom/)
   } finally {
-    globalThis.fetch = original
+    restore()
   }
 })

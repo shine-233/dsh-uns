@@ -49,6 +49,8 @@ declare module '@deepseek-ai/schemastery' {
     function array(item: unknown): any
     function string(): z<string>
     function number(): z<number>
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    function any(): z<any>
   }
 
   export default z

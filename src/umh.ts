@@ -1,26 +1,70 @@
-import type { Kafka } from 'kafkajs'
-import type { UmhConfig, UnsAdapter, UnsNodeInfo, UnsPoint } from './types.js'
+import type { Kafka, KafkaConfig } from 'kafkajs'
+import type {
+  UmhConfig,
+  UnsAdapter,
+  UnsNodeInfo,
+  UnsPoint,
+  UnsTreeNode,
+  UnsWriteEntry,
+} from './types.js'
 
 const UMH_PREFIX = 'umh.v1.'
 
-interface ParsedTopic {
+export interface ParsedTopic {
   path: string
+  location: string[]
   contract?: string
+  tagParts: string[]
 }
 
 export function parseTopic(topic: string): ParsedTopic {
-  if (!topic.startsWith(UMH_PREFIX)) return { path: topic }
+  if (!topic.startsWith(UMH_PREFIX)) return { path: topic, location: [topic], contract: undefined, tagParts: [] }
   const rest = topic.slice(UMH_PREFIX.length)
   const segments = rest.split('.')
   const contractIndex = segments.findIndex((segment) => segment.startsWith('_'))
+  if (contractIndex < 0) {
+    return { path: topic, location: segments, contract: undefined, tagParts: [] }
+  }
   return {
     path: topic,
-    contract: contractIndex >= 0 ? segments[contractIndex] : undefined,
+    location: segments.slice(0, contractIndex),
+    contract: segments[contractIndex],
+    tagParts: segments.slice(contractIndex + 1),
   }
 }
 
 export function fullTopic(path: string): string {
   return path.startsWith(UMH_PREFIX) ? path : `${UMH_PREFIX}${path}`
+}
+
+export interface KafkaClientConfig {
+  clientId: string
+  brokers: string[]
+  requestTimeout?: number
+  retry?: { retries: number }
+  ssl?: boolean | { rejectUnauthorized?: boolean }
+  sasl?: { mechanism: 'plain' | 'scram-sha-256' | 'scram-sha-512'; username: string; password: string }
+}
+
+export function buildClientConfig(config: UmhConfig): KafkaClientConfig {
+  const client: KafkaClientConfig = {
+    clientId: config.clientId,
+    brokers: config.brokers,
+    requestTimeout: config.requestTimeoutMs,
+    retry: { retries: 2 },
+  }
+  if (config.tls !== undefined) {
+    client.ssl = typeof config.tls === 'boolean' ? config.tls : { rejectUnauthorized: config.tls.rejectUnauthorized ?? true }
+  }
+  if (config.sasl && config.sasl.username) {
+    client.sasl = {
+      mechanism: config.sasl.mechanism,
+      username: config.sasl.username,
+      password: config.sasl.password,
+    }
+    if (client.ssl === undefined) client.ssl = true
+  }
+  return client
 }
 
 export function parsePayload(value: Buffer): { value: unknown; timestampMs?: number } {
@@ -38,6 +82,60 @@ export function parsePayload(value: Buffer): { value: unknown; timestampMs?: num
   }
 }
 
+interface TreeNode {
+  name: string
+  path: string
+  kind: 'folder' | 'topic'
+  contract?: string
+  children: Map<string, TreeNode>
+}
+
+function insertTopic(root: TreeNode, topic: string): void {
+  const parsed = parseTopic(topic)
+  let node = root
+  const chain = [...parsed.location]
+  if (parsed.contract !== undefined) chain.push(parsed.contract)
+  for (let i = 0; i < chain.length; i += 1) {
+    const segment = chain[i]
+    const isContract = i === chain.length - 1 && parsed.contract !== undefined
+    let child = node.children.get(segment)
+    if (!child) {
+      child = {
+        name: segment,
+        path: `umh.v1.${chain.slice(0, i + 1).join('.')}`,
+        kind: 'folder',
+        contract: isContract ? segment : undefined,
+        children: new Map(),
+      }
+      node.children.set(segment, child)
+    }
+    node = child
+  }
+  for (let i = 0; i < parsed.tagParts.length; i += 1) {
+    const part = parsed.tagParts[i]
+    const isLeaf = i === parsed.tagParts.length - 1
+    let child = node.children.get(part)
+    if (!child) {
+      child = {
+        name: part,
+        path: isLeaf ? topic : `${node.path}.${part}`,
+        kind: isLeaf ? 'topic' : 'folder',
+        children: new Map(),
+      }
+      node.children.set(part, child)
+    }
+    node = child
+  }
+}
+
+export function toTreeNodes(node: TreeNode): UnsTreeNode {
+  const children = [...node.children.values()].sort((a, b) => a.name.localeCompare(b.name)).map(toTreeNodes)
+  const info: UnsTreeNode = { path: node.path, kind: node.kind === 'topic' ? 'topic' : 'folder' }
+  if (node.contract !== undefined) info.contract = node.contract
+  if (children.length > 0) info.children = children
+  return info
+}
+
 export class UmhAdapter implements UnsAdapter {
   private kafka: Kafka | null = null
 
@@ -46,12 +144,7 @@ export class UmhAdapter implements UnsAdapter {
   private async client(): Promise<Kafka> {
     if (!this.kafka) {
       const { Kafka: Client } = await import('kafkajs')
-      this.kafka = new Client({
-        clientId: this.config.clientId,
-        brokers: this.config.brokers,
-        requestTimeout: this.config.requestTimeoutMs,
-        retry: { retries: 2 },
-      })
+      this.kafka = new Client(buildClientConfig(this.config) as KafkaConfig)
     }
     return this.kafka
   }
@@ -77,6 +170,53 @@ export class UmhAdapter implements UnsAdapter {
       const parsed = parseTopic(topic)
       return { path: parsed.path, kind: 'topic' as const, contract: parsed.contract }
     })
+  }
+
+  async browseChildren(parent: string | undefined, limit: number): Promise<UnsNodeInfo[]> {
+    const topics = await this.listUnsTopics()
+    const prefix = parent !== undefined && parent.length > 0 ? fullTopic(parent) : UMH_PREFIX
+    const direct = new Set<string>()
+    for (const topic of topics) {
+      if (!topic.startsWith(prefix)) continue
+      const rest = topic.slice(prefix.length).replace(/^\./, '')
+      if (rest.length === 0) continue
+      direct.add(rest.split('.')[0])
+    }
+    return [...direct]
+      .sort()
+      .slice(0, limit)
+      .map((name) => {
+        const childPath = `${prefix.replace(/\.$/, '')}.${name}`
+        const isTopicName = topics.includes(childPath)
+        return {
+          path: childPath,
+          kind: isTopicName ? ('topic' as const) : ('folder' as const),
+          contract: name.startsWith('_') ? name : undefined,
+        }
+      })
+  }
+
+  async browseTree(maxDepth: number, maxNodes: number): Promise<UnsTreeNode[]> {
+    const topics = await this.listUnsTopics()
+    const root: TreeNode = { name: 'umh.v1', path: 'umh.v1', kind: 'folder', children: new Map() }
+    let inserted = 0
+    for (const topic of topics) {
+      if (inserted >= maxNodes) break
+      insertTopic(root, topic)
+      inserted += 1
+    }
+    const pruned = toTreeNodes(root)
+    const depthPrune = (nodes: UnsTreeNode[], depth: number): UnsTreeNode[] =>
+      nodes.map((node) => {
+        if (depth >= maxDepth) {
+          const { children: _children, ...rest } = node
+          void _children
+          return rest
+        }
+        if (node.children) node.children = depthPrune(node.children, depth + 1)
+        return node
+      })
+    return depthPrune(pruned.children ?? [], 1)
   }
 
   async describe(path: string): Promise<UnsNodeInfo> {
@@ -120,16 +260,32 @@ export class UmhAdapter implements UnsAdapter {
   }
 
   async write(path: string, value: unknown, timestampMs?: number): Promise<void> {
+    await this.writeMany([{ path, value, timestampMs }])
+  }
+
+  async writeMany(entries: UnsWriteEntry[]): Promise<number> {
     const producer = (await this.client()).producer()
     await producer.connect()
     try {
-      await producer.send({
-        topic: fullTopic(path),
-        messages: [{ value: JSON.stringify({ timestamp_ms: timestampMs ?? Date.now(), value }) }],
-      })
+      const byTopic = new Map<string, UnsWriteEntry[]>()
+      for (const entry of entries) {
+        const topic = fullTopic(entry.path)
+        const bucket = byTopic.get(topic)
+        if (bucket) bucket.push(entry)
+        else byTopic.set(topic, [entry])
+      }
+      for (const [topic, bucket] of byTopic.entries()) {
+        await producer.send({
+          topic,
+          messages: bucket.map((entry) => ({
+            value: JSON.stringify({ timestamp_ms: entry.timestampMs ?? Date.now(), value: entry.value }),
+          })),
+        })
+      }
     } finally {
       await producer.disconnect()
     }
+    return entries.length
   }
 
   async history(): Promise<UnsPoint[]> {

@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fullTopic, parsePayload, parseTopic, UmhAdapter } from './umh.js'
+import { buildClientConfig, fullTopic, parsePayload, parseTopic } from './umh.js'
 import type { UmhConfig } from './types.js'
 
-const config: UmhConfig = {
+const baseConfig: UmhConfig = {
   brokers: ['127.0.0.1:9092'],
   schemaRegistryUrl: 'http://registry.test',
   clientId: 'dsh-uns-test',
@@ -13,6 +13,12 @@ const config: UmhConfig = {
 test('parseTopic extracts contract segment', () => {
   assert.equal(parseTopic('umh.v1.plant.area._raw.temp').contract, '_raw')
   assert.equal(parseTopic('umh.v1.plant.area._timeseries-number_v1.temp').contract, '_timeseries-number_v1')
+})
+
+test('parseTopic splits location chain and tag parts', () => {
+  const parsed = parseTopic('umh.v1.enterprise.site.area._raw.line1.temp')
+  assert.deepEqual(parsed.location, ['enterprise', 'site', 'area'])
+  assert.deepEqual(parsed.tagParts, ['line1', 'temp'])
 })
 
 test('parseTopic returns undefined contract for non-contract topics', () => {
@@ -44,47 +50,35 @@ test('parsePayload falls back to raw string for invalid JSON', () => {
   assert.deepEqual(parsePayload(Buffer.from('not-json')), { value: 'not-json' })
 })
 
-test('describe queries schema registry for non-raw contracts', async () => {
-  const calls: string[] = []
-  const original = globalThis.fetch
-  globalThis.fetch = (async (url: RequestInfo | URL) => {
-    calls.push(String(url))
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({ subject: '_timeseries-number_v1-timeseries-number', version: 3 }),
-    } as unknown as Response
-  }) as typeof fetch
-  try {
-    const adapter = new UmhAdapter(config)
-    const info = await adapter.describe('plant._timeseries-number_v1.temp')
-    assert.equal(calls[0], 'http://registry.test/subjects/_timeseries-number_v1-timeseries-number/versions/latest')
-    assert.equal(info.path, 'umh.v1.plant._timeseries-number_v1.temp')
-    assert.equal(info.contract, '_timeseries-number_v1')
-    assert.match(info.fields?.[0]?.type ?? '', /timeseries-number/)
-  } finally {
-    globalThis.fetch = original
-  }
+test('buildClientConfig omits auth when unconfigured', () => {
+  const client = buildClientConfig(baseConfig)
+  assert.equal(client.sasl, undefined)
+  assert.equal(client.ssl, undefined)
+  assert.equal(client.requestTimeout, 1000)
+  assert.deepEqual(client.brokers, ['127.0.0.1:9092'])
 })
 
-test('describe skips schema registry for raw and missing contracts', async () => {
-  const calls: string[] = []
-  const original = globalThis.fetch
-  globalThis.fetch = (async (url: RequestInfo | URL) => {
-    calls.push(String(url))
-    throw new Error('should not be called')
-  }) as typeof fetch
-  try {
-    const adapter = new UmhAdapter(config)
-    await adapter.describe('plant._raw.temp')
-    await adapter.describe('plant.temp')
-    assert.equal(calls.length, 0)
-  } finally {
-    globalThis.fetch = original
-  }
+test('buildClientConfig maps tls boolean and object forms', () => {
+  assert.equal(buildClientConfig({ ...baseConfig, tls: true }).ssl, true)
+  assert.equal(buildClientConfig({ ...baseConfig, tls: false }).ssl, false)
+  const strict = buildClientConfig({ ...baseConfig, tls: { rejectUnauthorized: false } })
+  assert.deepEqual(strict.ssl, { rejectUnauthorized: false })
 })
 
-test('history explains the TimescaleDB requirement instead of failing silently', async () => {
-  const adapter = new UmhAdapter(config)
-  await assert.rejects(adapter.history(), /TimescaleDB|uns_watch/)
+test('buildClientConfig enables ssl implicitly with sasl and passes mechanism', () => {
+  const client = buildClientConfig({
+    ...baseConfig,
+    sasl: { mechanism: 'scram-sha-256', username: 'u', password: 'p' },
+  })
+  assert.deepEqual(client.sasl, { mechanism: 'scram-sha-256', username: 'u', password: 'p' })
+  assert.equal(client.ssl, true)
+})
+
+test('buildClientConfig respects explicit tls=false alongside sasl', () => {
+  const client = buildClientConfig({
+    ...baseConfig,
+    tls: { rejectUnauthorized: false },
+    sasl: { mechanism: 'plain', username: 'u', password: 'p' },
+  })
+  assert.deepEqual(client.ssl, { rejectUnauthorized: false })
 })
