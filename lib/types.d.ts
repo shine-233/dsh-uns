@@ -54,6 +54,64 @@ export interface UnsConfig {
     provider: 'supos' | 'umh';
     supos: SuposConfig;
     umh: UmhConfig;
+    enableManagement: boolean;
+}
+export interface FieldDefInput {
+    name: string;
+    type: string;
+    unit?: string;
+    displayName?: string;
+    remark?: string;
+    unique?: boolean;
+    [key: string]: unknown;
+}
+export interface NodeCreateInput {
+    name: string;
+    alias?: string;
+    displayName?: string;
+    parentAlias?: string;
+    description?: string;
+    dataType?: number;
+    templateAlias?: string;
+    fields?: FieldDefInput[];
+    persistence?: boolean;
+    dashBoard?: boolean;
+    addFlow?: boolean;
+}
+export interface NodeUpdateInput {
+    name?: string;
+    displayName?: string;
+    parentAlias?: string;
+    description?: string;
+    fields?: FieldDefInput[];
+}
+export type SchemaTarget = 'folder' | 'file' | 'template' | 'label';
+export interface SuposAdmin {
+    getSchema(target: SchemaTarget): Promise<unknown>;
+    createFolder(input: NodeCreateInput): Promise<unknown>;
+    createFile(input: NodeCreateInput): Promise<unknown>;
+    updateNode(kind: 'folder' | 'file', alias: string, input: NodeUpdateInput): Promise<unknown>;
+    removeNodes(aliases: string[]): Promise<unknown>;
+    listTemplates(key: string | undefined, limit: number): Promise<unknown>;
+    getTemplate(alias: string): Promise<unknown>;
+    createTemplate(input: {
+        name: string;
+        alias?: string;
+        description?: string;
+        fields?: FieldDefInput[];
+    }): Promise<unknown>;
+    updateTemplate(alias: string, input: {
+        name?: string;
+        description?: string;
+        fields?: FieldDefInput[];
+    }): Promise<unknown>;
+    deleteTemplate(alias: string): Promise<unknown>;
+    listLabels(key: string | undefined, limit: number): Promise<unknown>;
+    createLabel(labelName: string): Promise<unknown>;
+    updateLabel(id: string, labelName: string): Promise<unknown>;
+    deleteLabel(id: string): Promise<unknown>;
+    makeLabels(fileAlias: string, labelNames: string[]): Promise<unknown>;
+    cancelLabels(alias: string, labelNames: string[]): Promise<unknown>;
 }
 export interface UnsBrowseOptions {
     prefix?: string;

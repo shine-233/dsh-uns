@@ -1,4 +1,9 @@
 import type {
+  FieldDefInput,
+  NodeCreateInput,
+  NodeUpdateInput,
+  SchemaTarget,
+  SuposAdmin,
   SuposConfig,
   UnsAdapter,
   UnsFieldDef,
@@ -48,6 +53,14 @@ export function pickNumber(source: Record<string, unknown>, keys: string[]): num
 
 export function toIso(ms: number): string {
   return new Date(ms).toISOString()
+}
+
+export function omitUndefined<T extends Record<string, unknown>>(input: T): T {
+  const output: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) output[key] = value
+  }
+  return output as T
 }
 
 export interface SuposWriteFrame {
@@ -143,7 +156,7 @@ export function toPoint(record: Record<string, unknown>): UnsPoint {
   }
 }
 
-export class SuposAdapter implements UnsAdapter {
+export class SuposAdapter implements UnsAdapter, SuposAdmin {
   private aliasCache = new Map<string, string>()
 
   constructor(private readonly config: SuposConfig) {}
@@ -363,5 +376,124 @@ export class SuposAdapter implements UnsAdapter {
         finish()
       }
     })
+  }
+
+  async getSchema(target: SchemaTarget): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/${target}/schema`, 'GET')
+    return result.payload
+  }
+
+  async createFolder(input: NodeCreateInput): Promise<unknown> {
+    const result = await this.call('/open-api/uns/folder', 'POST', {
+      name: input.name,
+      alias: input.alias,
+      displayName: input.displayName ?? input.name,
+      parentAlias: input.parentAlias,
+      description: input.description,
+      definition: input.fields,
+      templateAlias: input.templateAlias,
+    })
+    return result.payload
+  }
+
+  async createFile(input: NodeCreateInput): Promise<unknown> {
+    const result = await this.call('/open-api/uns/file', 'POST', {
+      name: input.name,
+      alias: input.alias,
+      displayName: input.displayName ?? input.name,
+      parentAlias: input.parentAlias,
+      dataType: input.dataType ?? 1,
+      description: input.description,
+      definition: input.fields,
+      persistence: input.persistence ?? false,
+      dashBoard: input.dashBoard ?? false,
+      addFlow: input.addFlow ?? false,
+      templateAlias: input.templateAlias,
+    })
+    return result.payload
+  }
+
+  async updateNode(kind: 'folder' | 'file', alias: string, input: NodeUpdateInput): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/${kind}/detail/${encodeURIComponent(alias)}`, 'PUT', omitUndefined({
+      name: input.name,
+      displayName: input.displayName,
+      parentAlias: input.parentAlias,
+      description: input.description,
+      definition: input.fields,
+    }))
+    return result.payload
+  }
+
+  async removeNodes(aliases: string[]): Promise<unknown> {
+    const result = await this.call('/open-api/uns/batch/alias', 'DELETE', { aliasList: aliases })
+    return result.payload
+  }
+
+  async listTemplates(key: string | undefined, limit: number): Promise<unknown> {
+    const params = new URLSearchParams({ pageNo: '1', pageSize: String(Math.min(limit, 1000)) })
+    if (key) params.set('key', key)
+    const result = await this.call(`/open-api/uns/template?${params}`, 'GET')
+    return result.payload
+  }
+
+  async getTemplate(alias: string): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/template/${encodeURIComponent(alias)}`, 'GET')
+    return result.payload
+  }
+
+  async createTemplate(input: { name: string; alias?: string; description?: string; fields?: FieldDefInput[] }): Promise<unknown> {
+    const result = await this.call('/open-api/uns/template', 'POST', {
+      name: input.name,
+      alias: input.alias,
+      description: input.description,
+      fields: input.fields,
+    })
+    return result.payload
+  }
+
+  async updateTemplate(alias: string, input: { name?: string; description?: string; fields?: FieldDefInput[] }): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/template/${encodeURIComponent(alias)}`, 'PUT', omitUndefined({
+      name: input.name,
+      description: input.description,
+      fields: input.fields,
+    }))
+    return result.payload
+  }
+
+  async deleteTemplate(alias: string): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/template/${encodeURIComponent(alias)}`, 'DELETE')
+    return result.payload
+  }
+
+  async listLabels(key: string | undefined, limit: number): Promise<unknown> {
+    const params = new URLSearchParams({ pageNo: '1', pageSize: String(Math.min(limit, 1000)) })
+    if (key) params.set('key', key)
+    const result = await this.call(`/open-api/uns/label?${params}`, 'GET')
+    return result.payload
+  }
+
+  async createLabel(labelName: string): Promise<unknown> {
+    const result = await this.call('/open-api/uns/label', 'POST', { labelName })
+    return result.payload
+  }
+
+  async updateLabel(id: string, labelName: string): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/label/${encodeURIComponent(id)}`, 'PUT', { labelName })
+    return result.payload
+  }
+
+  async deleteLabel(id: string): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/label/${encodeURIComponent(id)}`, 'DELETE')
+    return result.payload
+  }
+
+  async makeLabels(fileAlias: string, labelNames: string[]): Promise<unknown> {
+    const result = await this.call('/open-api/uns/batch/makeLabel', 'POST', [{ fileAlias, labelNames }])
+    return result.payload
+  }
+
+  async cancelLabels(alias: string, labelNames: string[]): Promise<unknown> {
+    const result = await this.call(`/open-api/uns/cancelLabel/${encodeURIComponent(alias)}`, 'PUT', labelNames)
+    return result.payload
   }
 }

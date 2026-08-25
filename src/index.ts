@@ -1,10 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { UnsConfig } from './types.js'
+import type { SuposAdmin, UnsConfig } from './types.js'
 import { SuposAdapter } from './supos.js'
 import { UmhAdapter } from './umh.js'
-import { buildTools } from './tool-defs.js'
+import { buildAdminTool, buildTools } from './tool-defs.js'
 import type { DefineToolFn } from './tool-defs.js'
 
 export const name = 'dsh-uns'
@@ -33,13 +33,17 @@ export const Config: z<UnsConfig> = z.object({
     }),
     tls: z.any(),
   }),
+  enableManagement: z.any().default(false),
 })
 
 export function apply(ctx: Context, config: UnsConfig) {
   const adapter = config.provider === 'umh' ? new UmhAdapter(config.umh) : new SuposAdapter(config.supos)
   const tools = buildTools(adapter, defineTool as unknown as DefineToolFn)
+  if (config.enableManagement && config.provider === 'supos') {
+    tools.push(buildAdminTool(adapter as unknown as SuposAdmin, defineTool as unknown as DefineToolFn))
+  }
   for (const tool of tools) {
     ctx.tools.register(tool)
   }
-  ctx.logger.info(`[${name}] provider=%s tools=%d ready`, config.provider, tools.length)
+  ctx.logger.info(`[${name}] provider=%s tools=%d management=%s ready`, config.provider, tools.length, String(config.enableManagement && config.provider === 'supos'))
 }

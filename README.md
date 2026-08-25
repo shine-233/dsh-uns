@@ -20,6 +20,7 @@ dsh plugin --profile web add github:shine-233/dsh-uns
 ```yaml
 dsh-uns:
   provider: supos          # 或 umh
+  enableManagement: false  # true 时注册 uns_admin（节点/模板/标签管理，破坏性操作）
   supos:
     apiUrl: http://your-supos-host   # 能访问 /open-api 的入口（WS 订阅同址，apikey 走查询参数）
     apiKey: your-kong-key-auth-key
@@ -48,8 +49,11 @@ dsh-uns:
 | `uns_history` | 历史查询 | `HistoryValueRequest{select:[alias], where:{and:{time:{gte,lte ISO}}}, limit, order, fill?, groupBy?}` | 未实现（需外接 TimescaleDB，报提示） |
 | `uns_watch` | 有界时间窗订阅实时流 | **WebSocket** `/open-api/uns/ws`：cmd=1 按别名订阅 + ping/pong 心跳 + cmd=3 值推送 | Kafka consumer 限时消费 |
 | `uns_describe` | 位号字段/契约详情 | `GET /open-api/uns/file/byPath` | Schema Registry subject |
+| `uns_admin` | 管理面（**默认关闭**，`enableManagement: true` 且 provider=supos 才注册）：节点/模板/标签 CRUD、schema 查询、打标/摘标 | `POST|PUT|DELETE /open-api/uns/{folder,file,template,label}…`、`/batch/alias`、`/batch/makeLabel`、`/cancelLabel/{alias}`、`/{kind}/schema` | 不适用（UMH 本地无管理 API） |
 
-协议依据（社区版源码）：`UnsTreeCondition.java`（browse）、`UpdateFileDTO.java`（写值为 `{alias, data:Map}`，非 path）、`HistoryValueRequest.java` + `UnsDataService.trans2Where/trans2Select`（历史为类 SQL 模型，时间过滤走 `where.and.time.{gte,lte}`，值为 ISO-8601 UTC，见 `WhereCondition.setTime(Instant)`）、`UnsWebsocketHandler` + `WebsocketService.handleCmdMsg`（WS 订阅 cmd=1/推送 cmd=3/ping-pong）。
+协议依据（社区版源码）：`UnsTreeCondition.java`（browse）、`UpdateFileDTO.java`（写值为 `{alias, data:Map}`，非 path）、`HistoryValueRequest.java` + `UnsDataService.trans2Where/trans2Select`（历史为类 SQL 模型，时间过滤走 `where.and.time.{gte,lte}`，值为 ISO-8601 UTC，见 `WhereCondition.setTime(Instant)`）、`UnsWebsocketHandler` + `WebsocketService.handleCmdMsg`（WS 订阅 cmd=1/推送 cmd=3/ping-pong）、`CreateFileDto`/`CreateFolderDto`/`UpdateFileDto`/`BatchRemoveUnsDto`/`CreateTemplateVo`/`UpdateTemplateDto`/`CreateLabelDto`/`MakeLabelDto`（管理面）。
+
+`uns_admin` 动作一览：`get_schema` / `create_folder` / `create_file` / `update_node` / `remove_nodes` / `list_templates` / `describe_template` / `create_template` / `update_template` / `delete_template` / `list_labels` / `create_label` / `update_label` / `delete_label` / `make_labels` / `cancel_labels`。文件 dataType：1 时序、2 关系、3 实时计算、4 历史计算、5 聚合、6 时序引用；字段类型：int/long/float/string/boolean。
 
 ## 已知边界
 
@@ -58,7 +62,7 @@ dsh-uns:
 - WS 订阅的鉴权走 Kong key-auth 查询参数（`?apikey=`），若部署关掉了 `key_in_query` 需自行调整。
 - UMH 的 Kafka advertised 地址是 `127.0.0.1:9092`，插件需与 umh-core 同主机运行。
 - UMH `_xxx_v1` 契约受 Schema Registry 校验，写入不合规 payload 会被下游拒绝；写 `_raw` 无约束。
-- 尚未封装的平台能力（按需再开）：节点/模板/标签 CRUD、`/open-api/rest/sql` 直通（风险项 R4，明确不做）。
+- 尚未封装的平台能力：`/open-api/rest/sql` 直通（任意 SQL，风险项 R4，明确不做）；计算型文件的 `refers/expression/frequency` 高级创建参数未暴露（基础创建已覆盖，需要时经 `uns_admin` 的 fields 透传扩展）。
 
 ## 开发
 

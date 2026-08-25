@@ -1,4 +1,8 @@
 import type {
+  FieldDefInput,
+  NodeUpdateInput,
+  SchemaTarget,
+  SuposAdmin,
   UnsAdapter,
   UnsBrowseOptions,
   UnsWriteEntry,
@@ -21,6 +25,170 @@ const pathParam = {
 
 function textOutput() {
   return { schema: { type: 'string' }, render: (_args: unknown, value: string) => [{ type: 'text', text: value }] }
+}
+
+export type AdminAction =
+  | 'get_schema'
+  | 'create_folder'
+  | 'create_file'
+  | 'update_node'
+  | 'remove_nodes'
+  | 'list_templates'
+  | 'describe_template'
+  | 'create_template'
+  | 'update_template'
+  | 'delete_template'
+  | 'list_labels'
+  | 'create_label'
+  | 'update_label'
+  | 'delete_label'
+  | 'make_labels'
+  | 'cancel_labels'
+
+export function buildAdminTool(admin: SuposAdmin, defineTool: DefineToolFn): ToolDefinitionLike {
+  return defineTool({
+    name: 'uns_admin',
+    description:
+      'supOS management plane (destructive; disabled unless enableManagement). Actions: get_schema(target), create_folder/create_file(name, parentAlias?, alias?, dataType?, fields?), update_node(target folder|file, alias, fields?/displayName?), remove_nodes(aliases[]), list_templates(key?)/describe_template(alias)/create_template/update_template/delete_template, list_labels/create_label(labelName)/update_label(id)/delete_label(id)/make_labels(fileAlias,labelNames[])/cancel_labels(alias,labelNames[]).',
+    parameters: {
+      action: {
+        type: 'string',
+        description:
+          'One of: get_schema, create_folder, create_file, update_node, remove_nodes, list_templates, describe_template, create_template, update_template, delete_template, list_labels, create_label, update_label, delete_label, make_labels, cancel_labels',
+      },
+      target: { type: 'string', description: 'folder | file | template | label (get_schema / update_node kind)' },
+      name: { type: 'string', description: 'Node/template/label name (create/update).' },
+      alias: { type: 'string', description: 'Alias of the node/template to update/describe/delete, or desired alias on create.' },
+      displayName: { type: 'string', description: 'Display name (create/update node).' },
+      parentAlias: { type: 'string', description: 'Parent folder alias (create/update node).' },
+      description: { type: 'string', description: 'Description text.' },
+      dataType: { type: 'number', description: 'File data type: 1 timeseries, 2 relation, 3 realtime-calc, 4 history-calc, 5 aggregate, 6 reference.' },
+      templateAlias: { type: 'string', description: 'Template alias to instantiate on file creation.' },
+      fields: { type: 'array', description: 'Field definitions [{name, type: int|long|float|string|boolean, unit?, displayName?, remark?}].' },
+      aliases: { type: 'array', description: 'Aliases to delete (remove_nodes).' },
+      key: { type: 'string', description: 'Fuzzy search keyword (list_templates/list_labels).' },
+      id: { type: 'string', description: 'Label id (update_label/delete_label).' },
+      labelName: { type: 'string', description: 'Label name (create_label/update_label).' },
+      labelNames: { type: 'array', description: 'Label names (make_labels/cancel_labels).' },
+      fileAlias: { type: 'string', description: 'File alias (make_labels).' },
+      limit: { type: 'number', description: 'Page size for list actions; defaults to 50.' },
+    },
+    output: textOutput(),
+    async execute(args) {
+      const action = args.action as AdminAction
+      const target = args.target as SchemaTarget | undefined
+      const limit = typeof args.limit === 'number' ? args.limit : 50
+      const fields = args.fields as import('./types.js').FieldDefInput[] | undefined
+      const aliases = args.aliases as string[] | undefined
+      const labelNames = args.labelNames as string[] | undefined
+      switch (action) {
+        case 'get_schema':
+          return JSON.stringify(await admin.getSchema(requireTarget(target)), null, 2)
+        case 'create_folder':
+          return JSON.stringify(
+            await admin.createFolder({
+              name: requireString(args.name, 'name'),
+              displayName: (args.displayName as string) ?? (args.name as string),
+              alias: args.alias as string,
+              parentAlias: args.parentAlias as string,
+              description: args.description as string,
+              templateAlias: args.templateAlias as string,
+              fields,
+            }),
+            null,
+            2,
+          )
+        case 'create_file':
+          return JSON.stringify(
+            await admin.createFile({
+              name: requireString(args.name, 'name'),
+              displayName: (args.displayName as string) ?? (args.name as string),
+              alias: args.alias as string,
+              parentAlias: args.parentAlias as string,
+              dataType: args.dataType as number | undefined,
+              description: args.description as string,
+              templateAlias: args.templateAlias as string,
+              fields,
+            }),
+            null,
+            2,
+          )
+        case 'update_node': {
+          const kind = target === 'folder' || target === 'file' ? target : undefined
+          if (!kind) throw new Error("update_node 需要 target='folder' 或 'file'")
+          return JSON.stringify(
+            await admin.updateNode(kind, requireString(args.alias, 'alias'), compact({
+              name: args.name,
+              displayName: args.displayName,
+              parentAlias: args.parentAlias,
+              description: args.description,
+              fields,
+            }) as NodeUpdateInput),
+            null,
+            2,
+          )
+        }
+        case 'remove_nodes':
+          return JSON.stringify(await admin.removeNodes(aliases ?? []), null, 2)
+        case 'list_templates':
+          return JSON.stringify(await admin.listTemplates(args.key as string | undefined, limit), null, 2)
+        case 'describe_template':
+          return JSON.stringify(await admin.getTemplate(requireString(args.alias, 'alias')), null, 2)
+        case 'create_template':
+          return JSON.stringify(
+            await admin.createTemplate({ name: requireString(args.name, 'name'), alias: args.alias as string, description: args.description as string, fields }),
+            null,
+            2,
+          )
+        case 'update_template':
+          return JSON.stringify(
+            await admin.updateTemplate(requireString(args.alias, 'alias'), compact({
+              name: args.name,
+              description: args.description,
+              fields,
+            })),
+            null,
+            2,
+          )
+        case 'delete_template':
+          return JSON.stringify(await admin.deleteTemplate(requireString(args.alias, 'alias')), null, 2)
+        case 'list_labels':
+          return JSON.stringify(await admin.listLabels(args.key as string | undefined, limit), null, 2)
+        case 'create_label':
+          return JSON.stringify(await admin.createLabel(requireString(args.labelName, 'labelName')), null, 2)
+        case 'update_label':
+          return JSON.stringify(await admin.updateLabel(requireString(args.id, 'id'), requireString(args.labelName, 'labelName')), null, 2)
+        case 'delete_label':
+          return JSON.stringify(await admin.deleteLabel(requireString(args.id, 'id')), null, 2)
+        case 'make_labels':
+          return JSON.stringify(await admin.makeLabels(requireString(args.fileAlias, 'fileAlias'), labelNames ?? []), null, 2)
+        case 'cancel_labels':
+          return JSON.stringify(await admin.cancelLabels(requireString(args.alias, 'alias'), labelNames ?? []), null, 2)
+        default:
+          throw new Error(`未知 uns_admin action：${String(action)}`)
+      }
+    },
+  })
+}
+
+function requireString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`uns_admin ${field} 参数缺失`)
+  return value
+}
+
+function compact(input: Record<string, unknown>): Record<string, unknown> {
+  const output: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) output[key] = value
+  }
+  return output
+}
+
+function requireTarget(target: SchemaTarget | undefined): SchemaTarget {
+  if (target !== 'folder' && target !== 'file' && target !== 'template' && target !== 'label') {
+    throw new Error("get_schema 需要 target='folder'|'file'|'template'|'label'")
+  }
+  return target
 }
 
 export function buildTools(adapter: UnsAdapter, defineTool: DefineToolFn): ToolDefinitionLike[] {

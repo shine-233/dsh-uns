@@ -1,6 +1,6 @@
 {
   "name": "dsh-uns",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Unified Namespace tools for DeepSeek Harness: browse/read/write/watch industrial UNS data on supOS (Open supOS) and UMH Core",
   "type": "module",
   "main": "lib/index.js",
@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --import tsx --test src/supos.test.ts src/umh.test.ts src/tool-defs.test.ts"
+    "test": "node --import tsx --test src/supos.test.ts src/umh.test.ts src/tool-defs.test.ts src/admin.test.ts"
   },
   "keywords": [
     "dsh-plugin",
