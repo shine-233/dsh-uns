@@ -264,7 +264,7 @@ export function buildTools(adapter: UnsAdapter, defineTool: DefineToolFn): ToolD
         'Write value(s). Single: pass path+value. Batch: pass writes array [{path,value,timestampMs?,field?}] (supOS caps at 100 per call; UMH groups messages per topic).',
       parameters: {
         path: { ...pathParam, description: `${pathParam.description} (single-write form)` },
-        value: { description: 'Value to write (number/string/boolean/JSON); single-write form.' },
+        value: { type: 'json', description: 'Value to write (number/string/boolean/JSON); single-write form.' },
         timestampMs: { type: 'number', description: 'Optional timestamp in ms; defaults to now.' },
         field: { type: 'string', description: 'supOS only: field name inside the file instance if not the configured default.' },
         writes: {
